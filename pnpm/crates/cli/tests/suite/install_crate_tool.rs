@@ -28,6 +28,10 @@ use tempfile::TempDir;
 /// The `allowBuilds` setting that approves the build of `fake-tool` 1.0.0.
 const APPROVAL: &str = "allowBuilds:\n  'fake-tool@crate:1.0.0': true\n";
 
+/// The `allowBuilds` setting that approves the build of every version of
+/// `fake-tool`.
+const CRATE_NAME_APPROVAL: &str = "allowBuilds:\n  'crate:fake-tool': true\n";
+
 fn dep(version: &str, says: &str) -> Release {
     release(
         "fake-dep",
@@ -178,14 +182,12 @@ fn a_crate_tool_is_built_with_the_cargo_lock_it_is_published_with() {
     let root = project(
         &url,
         &serde_json::json!({ "devDependencies": { "fake-tool": "crate:fake-tool@1" } }),
-        APPROVAL,
+        CRATE_NAME_APPROVAL,
     );
 
-    let output = pnpm(&root, &["install", "--no-frozen-lockfile"]);
-    succeed(&output);
+    let stdout = succeed(&pnpm(&root, &["install", "--no-frozen-lockfile"]));
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!stderr.contains("matched no dependency"), "{stderr}");
+    assert!(!stdout.contains("matched no dependency"), "{stdout}");
     assert!(run_bin(&root, "fake-tool").contains("fake-tool says pinned"));
     let lockfile = fs::read_to_string(root.path().join("project/pnpm-lock.yaml")).unwrap();
     for expected in [
@@ -275,6 +277,7 @@ fn a_crate_tool_is_not_built_with_an_approval_of_its_name() {
 
     assert!(output.contains("ERR_PNPM_CRATE_BUILD_NOT_APPROVED"), "{output}");
     assert!(output.contains("fake-tool@crate:1.0.0"), "{output}");
+    assert!(output.contains(r#""crate:fake-tool""#), "{output}");
 }
 
 #[test]
@@ -316,4 +319,158 @@ fn a_crate_tool_is_resolved_locally_with_a_pnpr_server() {
     assert!(stdout.contains(r#"cannot resolve local dependency "crate:fake-tool@1""#), "{stdout}");
     let lockfile = fs::read_to_string(root.path().join("project/pnpm-lock.yaml")).unwrap();
     assert!(lockfile.contains("fake-tool@crate:1.0.0:"), "{lockfile}");
+}
+
+#[test]
+fn store_prune_removes_unused_crate_tool_builds_and_old_generations() {
+    let mut registry = registry();
+    let url = registry.url();
+    let pinned = dep("1.0.0", "pinned");
+    let tool = tool(Some(&cargo_lock(&pinned)));
+    registry
+        .mock("GET", "/fa/ke/fake-tool")
+        .with_body(format!("{}\n", tool.index_line))
+        .create();
+    serve(&mut registry, "fake-tool", "1.0.0", &tool, 1);
+    serve(&mut registry, "fake-dep", "1.0.0", &pinned, 1);
+    let root = project(
+        &url,
+        &serde_json::json!({ "devDependencies": { "fake-tool": "crate:fake-tool@1" } }),
+        APPROVAL,
+    );
+
+    succeed(&pnpm(&root, &["install", "--no-frozen-lockfile"]));
+    succeed(&pnpm(&root, &["install", "--frozen-lockfile", "--offline", "--force"]));
+
+    let store = root.path().join("store");
+    let crate_tools_dir = build_dirs(&store).pop().unwrap();
+    let mut key_dirs: Vec<_> = fs::read_dir(&crate_tools_dir)
+        .unwrap()
+        .map(Result::unwrap)
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(key_dirs.len(), 1);
+    let key_dir = key_dirs.pop().unwrap();
+    let generations_before: Vec<_> = fs::read_dir(&key_dir)
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            entry
+                .file_type()
+                .unwrap()
+                .is_dir()
+                .then(|| entry.path())
+        })
+        .collect();
+    assert_eq!(generations_before.len(), 2);
+
+    succeed(&pnpm(&root, &["store", "prune"]));
+    let generations_after: Vec<_> = fs::read_dir(&key_dir)
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.unwrap();
+            entry
+                .file_type()
+                .unwrap()
+                .is_dir()
+                .then(|| entry.path())
+        })
+        .collect();
+    assert_eq!(generations_after.len(), 1);
+
+    fs::remove_dir_all(root.path().join("project/node_modules")).unwrap();
+    succeed(&pnpm(&root, &["install", "--frozen-lockfile", "--offline"]));
+    succeed(&pnpm(&root, &["store", "prune"]));
+    assert!(generations_after[0].is_dir());
+
+    succeed(&pnpm(&root, &["store", "prune"]));
+    assert!(!key_dir.exists());
+}
+
+#[test]
+fn rustup_tool_dependency_installs_and_sets_store_rustup_home() {
+    use sha2::Digest as _;
+
+    const RUSTUP_BODY: &[u8] = b"#!/bin/sh\necho rustup-ok\n";
+    let mut server = registry();
+    let url = server.url();
+    server
+        .mock("GET", "/rustup/release-stable.toml")
+        .with_body("schema-version = '2'\nversion = '1.29.3'\n")
+        .create();
+    let rustup_pattern = r"^/rustup/archive/1\.29\.3/[^/]+/rustup-init(\.exe)?";
+    server
+        .mock("GET", mockito::Matcher::Regex(format!("{rustup_pattern}$")))
+        .with_body(RUSTUP_BODY)
+        .create();
+    server
+        .mock("GET", mockito::Matcher::Regex(format!(r"{rustup_pattern}\.sha256$")))
+        .with_body(format!("{:x}  rustup-init\n", sha2::Sha256::digest(RUSTUP_BODY)))
+        .create();
+
+    let root = TempDir::new().unwrap();
+    let project_dir = root.path().join("project");
+    fs::create_dir_all(&project_dir).unwrap();
+    fs::write(
+        project_dir.join("package.json"),
+        serde_json::json!({ "devDependencies": { "rustup": "tool:*" } }).to_string(),
+    )
+    .unwrap();
+    fs::write(project_dir.join("pnpm-workspace.yaml"), "").unwrap();
+
+    let tools_env = serde_json::json!({ "rust": { "mirror": url } }).to_string();
+    let run_pnpm = |args: &[&str]| {
+        Command::cargo_bin("pnpm")
+            .unwrap()
+            .with_current_dir(&project_dir)
+            .with_env("CARGO_HOME", root.path().join("cargo-home"))
+            .with_env("PNPM_CONFIG_CACHE_DIR", root.path().join("cache"))
+            .with_env("PNPM_CONFIG_STORE_DIR", root.path().join("store"))
+            .with_env("PNPM_CONFIG_RUNTIME_ON_FAIL", "ignore")
+            .with_env("PNPM_CONFIG_TOOLS", &tools_env)
+            .without_env("RUSTUP_HOME")
+            .with_args(args)
+            .output()
+            .unwrap()
+    };
+
+    succeed(&run_pnpm(&["install", "--no-frozen-lockfile"]));
+
+    let lockfile = fs::read_to_string(project_dir.join("pnpm-lock.yaml")).unwrap();
+    assert!(lockfile.contains("rustup@runtime:1.29.3:"), "{lockfile}");
+
+    let bin_name = format!("rustup{}", std::env::consts::EXE_SUFFIX);
+    assert!(
+        project_dir
+            .join("node_modules/.bin")
+            .join(&bin_name)
+            .exists(),
+    );
+
+    // `--no-runtime` skips JS runtimes, not `rustup@tool:*`.
+    fs::remove_dir_all(project_dir.join("node_modules")).unwrap();
+    succeed(&run_pnpm(&["install", "--frozen-lockfile", "--no-runtime"]));
+    assert!(
+        project_dir
+            .join("node_modules/.bin")
+            .join(&bin_name)
+            .exists(),
+    );
+
+    let exec_out = if cfg!(windows) {
+        succeed(&run_pnpm(&["exec", "cmd", "/c", "echo %RUSTUP_HOME%"]))
+    } else {
+        succeed(&run_pnpm(&["exec", "sh", "-c", r#"printf '%s' "$RUSTUP_HOME""#]))
+    };
+    let home = Path::new(exec_out.trim());
+    assert!(home.ends_with("rustup/home"), "{exec_out}");
+    let settings = fs::read_to_string(home.join("settings.toml")).unwrap();
+    assert!(settings.contains(r#"default_toolchain = "stable""#), "{settings}");
+
+    fs::write(project_dir.join("package.json"), "{}").unwrap();
+    succeed(&run_pnpm(&["add", "-D", "rustup"]));
+    let pkg_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(project_dir.join("package.json")).unwrap())
+            .unwrap();
+    assert_eq!(pkg_json["devDependencies"]["rustup"], "runtime:latest");
 }
