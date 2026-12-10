@@ -37,7 +37,6 @@ use super::{
     Reporter,
     ResolutionObserver,
     State,
-    Timestamp,
     Update,
     Version,
     blue,
@@ -57,6 +56,7 @@ use pnpm_network::{
     normalize_registry_url,
     redact_url_credentials,
 };
+use pnpm_time::ReleaseCutoff;
 use update::advisory_choices;
 
 /// Filter `report`'s advisories down to the set both fix methods and the
@@ -153,17 +153,15 @@ pub(super) async fn fix_override(
         "{} overrides were added to pnpm-workspace.yaml to fix vulnerabilities.\nRun \"pnpm install\" to apply the fixes.\n\nThe added overrides:\n{json}",
         overrides.len(),
     );
-    let minimum_release_age = match release_age_exclusions {
-        ReleaseAgeExclusions::AddForPatches => config.resolved_minimum_release_age(),
+    let cutoff = match release_age_exclusions {
+        ReleaseAgeExclusions::AddForPatches => {
+            config.minimum_release_age_cutoff(config.resolved_reference_time())
+        }
         ReleaseAgeExclusions::SkipAdditions => None,
     };
-    if let Some(minimum_release_age) = minimum_release_age {
-        let added = resolve_minimum_release_age_excludes(
-            &pruned_advisories,
-            context.publish_infos,
-            minimum_release_age,
-            config.resolved_reference_time(),
-        )?;
+    if let Some(cutoff) = cutoff {
+        let added =
+            minimum_release_age_excludes(&pruned_advisories, context.publish_infos, cutoff)?;
         append_override_age_excludes(&mut output, context.settings_dir, &added)?;
     }
     Ok(output)
@@ -318,37 +316,19 @@ fn publish_timestamps(time: HashMap<String, serde_json::Value>) -> Option<HashMa
     Some(timestamps)
 }
 
-/// Compute the age-gate exclusions for `advisories` using the publish-time
-/// maps the report validation already fetched, so a patched version published
-/// long before the cutoff gets no pointless `minimumReleaseAgeExclude` entry.
-/// Ports the publish-time lookup of pnpm's `createMinimumReleaseAgeExcludes`.
-fn resolve_minimum_release_age_excludes(
-    advisories: &BTreeMap<String, AuditAdvisory>,
-    publish_infos: &HashMap<String, PublishInfoLookup>,
-    minimum_release_age: u64,
-    now: Timestamp,
-) -> miette::Result<Vec<String>> {
-    // On overflow leave the cutoff uncomputable, as `PickPolicy::from_config`
-    // does; with no effective gate no bypass entries are needed.
-    let Some(cutoff) = pnpm_time::release_cutoff(now, minimum_release_age) else {
-        return Ok(Vec::new());
-    };
-    minimum_release_age_excludes(advisories, publish_infos, cutoff)
-}
-
 /// The `minimumReleaseAgeExclude` entries needed to keep the age gate from
 /// blocking the patched versions: one `name@version` spec per fixable
 /// advisory whose fix, the version
 /// [`PackumentPublishInfo::lowest_non_deprecated_version`] resolves the
-/// patched range to, is younger than `cutoff`. A version published at or
-/// before the cutoff doesn't need a bypass, and a version whose publish time
-/// is unknown keeps its entry so a genuinely fresh fix stays installable. An
+/// patched range to, is not admitted by `cutoff`. A version the cutoff admits
+/// doesn't need a bypass, and a version whose publish time is unknown keeps
+/// its entry so a genuinely fresh fix stays installable. An
 /// advisory the packument offers no fix for, or whose registry origin is
 /// ambiguous, gets no entry. Ports pnpm's `createMinimumReleaseAgeExcludes`.
 pub(crate) fn minimum_release_age_excludes(
     advisories: &BTreeMap<String, AuditAdvisory>,
     publish_infos: &HashMap<String, PublishInfoLookup>,
-    cutoff: Timestamp,
+    cutoff: ReleaseCutoff,
 ) -> miette::Result<Vec<String>> {
     let specs: Vec<String> = advisories
         .values()
@@ -370,7 +350,7 @@ pub(crate) fn minimum_release_age_excludes(
             let range = patched.parse::<Range>().ok()?;
             let (key, lowest) = info.lowest_non_deprecated_version(&range)?;
             match info.time.get(key).and_then(|raw| parse_packument_timestamp(raw)) {
-                Some(published_at) if published_at <= cutoff => None,
+                Some(published_at) if cutoff.admits(published_at) => None,
                 // A present-but-unparsable timestamp fails open like unknown
                 // publish times.
                 _ => Some(format!("{name}@{lowest}")),

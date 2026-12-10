@@ -99,7 +99,6 @@ use importers::{
     load_audited_lockfiles,
     signature_packages,
 };
-use jiff::Timestamp;
 
 use miette::{
     Diagnostic,
