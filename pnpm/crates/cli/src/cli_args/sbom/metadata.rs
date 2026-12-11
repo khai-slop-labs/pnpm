@@ -10,15 +10,11 @@ use super::{
     RegistryContext,
     RegistryServerType,
     TarballUrlOptions,
-    WalkContext,
     WantedPlatformRef,
-    extract_author,
-    extract_homepage,
     npm_tarball_url,
     platform_is_supported_with_inference,
     registry_server_type,
     revision_registry_tarball_url,
-    safe_read_package_json_from_dir,
 };
 use percent_encoding::{
     AsciiSet,
@@ -316,50 +312,6 @@ pub(super) fn peer_names_from_manifest(manifest: &serde_json::Value) -> HashSet<
         .collect()
 }
 
-pub(super) struct PkgMetadata {
-    pub(super) license: Option<String>,
-    pub(super) description: Option<String>,
-    pub(super) author: Option<String>,
-    pub(super) homepage: Option<String>,
-    pub(super) repository: Option<String>,
-    pub(super) bugs_url: Option<String>,
-}
-
-pub(super) fn read_pkg_metadata_from_store(
-    key: &PkgNameVerPeer,
-    pkg_name: &str,
-    ctx: &WalkContext<'_>,
-) -> PkgMetadata {
-    let empty = PkgMetadata {
-        license: None,
-        description: None,
-        author: None,
-        homepage: None,
-        repository: None,
-        bugs_url: None,
-    };
-    for layout in ctx.virtual_store_layouts {
-        let pkg_dir = layout
-            .slot_dir(key)
-            .join("node_modules")
-            .join(pkg_name);
-        if let Ok(Some(manifest)) = safe_read_package_json_from_dir(&pkg_dir) {
-            return PkgMetadata {
-                license: manifest
-                    .get("license")
-                    .and_then(|v| v.as_str())
-                    .map(ToString::to_string),
-                description: extract_description(&manifest),
-                author: extract_author(&manifest),
-                homepage: extract_homepage(&manifest),
-                repository: extract_repository(&manifest),
-                bugs_url: extract_bugs_url(&manifest),
-            };
-        }
-    }
-    empty
-}
-
 /// Whether `package` is an optional dependency that pnpm would not install on
 /// this host, matching the `pnpm licenses` filter. Such a package is recorded
 /// in the lockfile but never fetched, so no metadata can be read for it from
@@ -397,11 +349,11 @@ pub(super) fn generate_uuid_v4() -> String {
     };
     let state = RandomState::new();
     let mut hasher = state.build_hasher();
-    hasher.write_u64(
+    hasher.write_u128(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
-            .as_nanos() as u64,
+            .as_nanos(),
     );
     let half_a = hasher.finish();
     let mut hasher2 = state.build_hasher();

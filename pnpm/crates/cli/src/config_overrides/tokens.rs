@@ -247,6 +247,14 @@ fn is_node_linker(value: &str) -> bool {
         || parse_enum::<NodeLinkerSetting>(value.to_owned()).is_some()
 }
 
+/// Whether `--<name>` spells one of the [`BARE_SETTING_FLAGS`] or its
+/// `--no-` negation, whatever value it carries.
+pub(super) fn names_bare_setting_flag(name: &str) -> bool {
+    named_bare_setting_flag(name)
+        .or_else(|| name.strip_prefix("no-").and_then(named_bare_setting_flag))
+        .is_some()
+}
+
 fn named_bare_setting_flag(key: &str) -> Option<(&'static str, SettingArity)> {
     BARE_SETTING_FLAGS
         .into_iter()
@@ -262,9 +270,8 @@ fn setting_takes(key: &str, value: &str) -> bool {
         Some((_, SettingArity::BooleanOr { takes, .. })) => {
             parse_bool(value).is_some() || takes(value)
         }
-        Some((_, SettingArity::Text)) => true,
         Some((_, SettingArity::Parsed(takes))) => takes(value),
-        None => true,
+        Some((_, SettingArity::Text)) | None => true,
     }
 }
 

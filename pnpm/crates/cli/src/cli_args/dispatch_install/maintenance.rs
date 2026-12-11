@@ -50,12 +50,7 @@ pub(in super::super) fn deploy<'a>(
     let reporter = selected_reporter();
     // Ahead of the target validation, so a project with a `deploy` script
     // never has to name a target it does not deploy to.
-    let script_args = args.target_dirs
-        .iter()
-        .map(|target| target.to_string_lossy())
-        .map(std::borrow::Cow::into_owned)
-        .collect();
-    if let Some(run_args) = script_override::resolve(ctx, cfg, "deploy", script_args)? {
+    if let Some(run_args) = script_override::resolve(ctx, cfg, "deploy")? {
         return dispatch_script::run(ctx, run_args);
     }
     apply_install_cli_config(cfg, &args.install_args);
@@ -119,6 +114,10 @@ pub(in super::super) fn prune<'a>(
     }))
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "shares the signature of the handlers `route` dispatches to, some of which fail"
+)]
 pub(in super::super) fn fetch<'a>(
     ctx: &RunCtx<'a>,
     args: FetchArgs,
@@ -133,6 +132,10 @@ pub(in super::super) fn fetch<'a>(
     }))
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "shares the signature of the handlers `route` dispatches to, some of which fail"
+)]
 pub(in super::super) fn import<'a>(
     ctx: &RunCtx<'a>,
     args: ImportArgs,
@@ -205,8 +208,7 @@ pub(in super::super) fn rebuild<'a>(
     let dir = ctx.locations.dir;
     let manifest_path = ctx.locations.manifest_path;
     let cfg = (ctx.loaders.config)()?;
-    if let Some(run_args) = script_override::resolve(ctx, cfg, command_name, args.packages.clone())?
-    {
+    if let Some(run_args) = script_override::resolve(ctx, cfg, command_name)? {
         return dispatch_script::run(ctx, run_args);
     }
     Ok(Box::pin(async move {
@@ -256,7 +258,7 @@ pub(in super::super) fn env<'a>(
             Box::pin(EnvArgs::run_use::<CliReporter>(package_name, config, dir))
         }
         EnvSubcommand::Remove { versions } => {
-            Box::pin(EnvArgs::run_remove::<CliReporter>(versions, config, dir))
+            Box::pin(async move { EnvArgs::run_remove::<CliReporter>(&versions, config, dir) })
         }
         EnvSubcommand::List { version_spec } => Box::pin(async move {
             pnpm_diagnostics::println!("{}", EnvArgs::run_list(version_spec, config).await?);

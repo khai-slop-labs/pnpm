@@ -76,7 +76,7 @@ pub(in super::super) fn clean<'a>(
 ) -> miette::Result<CommandFuture<'a>> {
     let config = (ctx.loaders.config)()?;
     let first_arg = script_args.first().cloned();
-    if let Some(run_args) = script_override::resolve(ctx, config, command_name, script_args)? {
+    if let Some(run_args) = script_override::resolve(ctx, config, command_name)? {
         return dispatch_script::run(ctx, run_args);
     }
     if let Some(arg) = first_arg {
@@ -113,7 +113,7 @@ pub(in super::super) fn tasks<'a>(
     args: TasksArgs,
 ) -> miette::Result<CommandFuture<'a>> {
     let config = (ctx.loaders.config)()?;
-    if let Some(run_args) = script_override::resolve(ctx, config, "tasks", args.script_args())? {
+    if let Some(run_args) = script_override::resolve(ctx, config, "tasks")? {
         return dispatch_script::run(ctx, run_args);
     }
     args.run(config)?;
@@ -213,14 +213,13 @@ pub(in super::super) fn setup<'a>(
     // The `pm` check is repeated ahead of `resolve` so that forcing the
     // built-in needs no project configuration: `pnpm pm setup` has to
     // install the CLI even where that configuration cannot be read.
-    if !ctx.builtin_command_forced
-        && let Some(run_args) =
-            script_override::resolve(ctx, (ctx.loaders.config)()?, "setup", Vec::new())?
+    if !ctx.typed_command.builtin_command_forced
+        && let Some(run_args) = script_override::resolve(ctx, (ctx.loaders.config)()?, "setup")?
     {
         return dispatch_script::run(ctx, run_args);
     }
     let dir = ctx.locations.dir;
-    Ok(Box::pin(args.run::<CliReporter>(dir)))
+    Ok(Box::pin(async move { args.run::<CliReporter>(dir) }))
 }
 
 pub(in super::super) fn store<'a>(
@@ -255,6 +254,10 @@ pub(in super::super) fn cat_file<'a>(
     Ok(Box::pin(std::future::ready(Ok(()))))
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "shares the signature of the handlers `route` dispatches to, some of which fail"
+)]
 pub(in super::super) fn cat_index<'a>(
     ctx: &RunCtx<'a>,
     args: CatIndexArgs,
