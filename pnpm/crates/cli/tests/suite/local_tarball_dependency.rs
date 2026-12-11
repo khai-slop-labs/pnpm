@@ -272,8 +272,9 @@ fn frozen_install_skips_deleted_tarballs_in_unsupported_optional_dependencies() 
     drop((root, mock_instance));
 }
 
-#[test]
-fn frozen_install_force_verifies_tarballs_in_unsupported_optional_dependencies() {
+/// Install a project whose optional dependency is a local tarball for another
+/// operating system, delete the tarball, and run a frozen install with `args`.
+fn frozen_install_without_an_unsupported_optional_tarball(args: &[&str]) -> std::process::Output {
     let CommandTempCwd {
         pacquet,
         root,
@@ -316,14 +317,38 @@ fn frozen_install_force_verifies_tarballs_in_unsupported_optional_dependencies()
     let output = Command::cargo_bin("pnpm")
         .expect("find the pnpm binary")
         .with_current_dir(&workspace)
-        .with_args(["install", "--frozen-lockfile", "--force"])
+        .with_args(args)
         .output()
-        .expect("run forced frozen install");
+        .expect("run frozen install");
+    drop((root, mock_instance));
+    output
+}
+
+/// `--force` alone keeps an optional dependency for another platform
+/// skipped, so its deleted tarball is not read.
+#[test]
+fn frozen_install_force_skips_deleted_tarballs_in_unsupported_optional_dependencies() {
+    let output = frozen_install_without_an_unsupported_optional_tarball(&[
+        "install",
+        "--frozen-lockfile",
+        "--force",
+    ]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// `--force` under `forceIgnoresPlatform` installs an optional dependency for
+/// another platform, so its deleted tarball fails the install.
+#[test]
+fn frozen_install_force_ignoring_platform_verifies_tarballs_in_unsupported_optional_dependencies() {
+    let output = frozen_install_without_an_unsupported_optional_tarball(&[
+        "install",
+        "--frozen-lockfile",
+        "--force",
+        "--config.force-ignores-platform=true",
+    ]);
     assert!(!output.status.success(), "force must verify previously skipped optional tarballs");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("ERR_PNPM_TARBALL_READ_LOCAL_TARBALL"));
-
-    drop((root, mock_instance));
+    assert!(stderr.contains("ERR_PNPM_TARBALL_READ_LOCAL_TARBALL"), "{stderr}");
 }
 
 #[test]

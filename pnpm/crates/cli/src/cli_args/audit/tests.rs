@@ -61,7 +61,6 @@ use crate::cli_args::audit::fix::update::{
     classify_for_update,
     report_fixed_remaining,
 };
-use jiff::Timestamp;
 use pnpm_lockfile::{
     EnvLockfile,
     Lockfile,
@@ -72,6 +71,7 @@ use pnpm_lockfile::{
 };
 use pnpm_network::redact_url_credentials;
 use pnpm_registry::RangeSpecStyle;
+use pnpm_time::ReleaseCutoff;
 use std::collections::HashSet;
 
 fn parse_lockfile(yaml: &str) -> Lockfile {
@@ -867,8 +867,8 @@ async fn vulnerability_guard_rejects_only_vulnerable_versions() {
     assert_eq!(guard.exhaustion_policy(), GuardExhaustionPolicy::AcceptRejected);
 }
 
-fn age_cutoff() -> Timestamp {
-    pnpm_time::parse_rfc3339("2026-01-01T00:00:00Z").expect("valid cutoff")
+fn age_cutoff() -> ReleaseCutoff {
+    pnpm_time::parse_rfc3339("2026-01-01T00:00:00Z").map(ReleaseCutoff::At).expect("valid cutoff")
 }
 
 fn publish_times(package: &str, entries: &[(&str, &str)]) -> HashMap<String, PublishInfoLookup> {

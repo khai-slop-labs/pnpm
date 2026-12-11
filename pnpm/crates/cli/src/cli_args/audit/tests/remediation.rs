@@ -10,6 +10,7 @@ use super::{
     PublishInfoLookup,
     Range,
     RangeSpecStyle,
+    ReleaseCutoff,
     advisory_choices,
     age_cutoff,
     classify_for_update,
@@ -399,6 +400,29 @@ fn minimum_release_age_excludes_drops_versions_published_exactly_at_the_cutoff()
         minimum_release_age_excludes(&advisories, &times, age_cutoff()).expect("compute excludes");
 
     assert!(excludes.is_empty(), "a version at the cutoff is mature: {excludes:?}");
+}
+
+#[test]
+fn minimum_release_age_excludes_keeps_every_version_under_a_cutoff_before_the_earliest_timestamp() {
+    let advisories = report_of(vec![fix_advisory(
+        1,
+        "old",
+        "<2.0.0",
+        Some(">=2.0.0"),
+        ConfigAuditLevel::High,
+        "GHSA-a",
+    )])
+    .advisories;
+    let times = publish_times("old", &[("2.0.0", "2020-01-01T00:00:00Z")]);
+
+    let excludes = minimum_release_age_excludes(&advisories, &times, ReleaseCutoff::BeforeEarliest)
+        .expect("compute excludes");
+
+    assert_eq!(
+        excludes,
+        vec!["old@2.0.0".to_string()],
+        "no version is old enough to skip a bypass",
+    );
 }
 
 #[test]
